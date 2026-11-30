@@ -12,29 +12,26 @@ pipeline {
         stage('1. Verificar archivos') {
             steps {
                 sh '''
-                    echo "VERIFICANDO VERSION DEL CODIGO"
-
+                    echo "========================================"
+                    echo "VERSION DEL CODIGO"
+                    echo "========================================"
                     git log -1 --oneline
 
                     echo ""
-                    echo "ARCHIVOS DEL BACKEND"
+                    echo "========================================"
+                    echo "VERIFICAR PACKAGE-LOCK"
+                    echo "========================================"
 
+                    test -f backend/package-lock.json
+                    test -f frontend/package-lock.json
+
+                    echo "Backend package-lock.json encontrado"
+                    echo "Frontend package-lock.json encontrado"
+
+                    echo ""
+                    echo "Archivos principales:"
                     ls -la backend
-
-                    echo ""
-                    echo "PACKAGE-LOCK BACKEND"
-
-                    ls -la backend/package-lock.json
-
-                    echo ""
-                    echo "ARCHIVOS DEL FRONTEND"
-
                     ls -la frontend
-
-                    echo ""
-                    echo "PACKAGE-LOCK FRONTEND"
-
-                    ls -la frontend/package-lock.json
                 '''
             }
         }
@@ -52,13 +49,17 @@ pipeline {
         stage('3. Probar Backend') {
             steps {
                 sh '''
+                    echo "Construyendo entorno temporal para pruebas del backend..."
+
+                    docker build \
+                      --target test \
+                      -t tiendaverde-backend-test \
+                      ./backend
+
                     echo "Ejecutando pruebas del backend..."
 
                     docker run --rm \
-                      -v "$PWD/backend:/app" \
-                      -w /app \
-                      node:20-alpine \
-                      sh -c "npm ci && npm test"
+                      tiendaverde-backend-test
                 '''
             }
         }
@@ -66,13 +67,17 @@ pipeline {
         stage('4. Probar Frontend') {
             steps {
                 sh '''
+                    echo "Construyendo entorno temporal para pruebas del frontend..."
+
+                    docker build \
+                      --target test \
+                      -t tiendaverde-frontend-test \
+                      ./frontend
+
                     echo "Ejecutando pruebas del frontend..."
 
                     docker run --rm \
-                      -v "$PWD/frontend:/app" \
-                      -w /app \
-                      node:20-alpine \
-                      sh -c "npm ci && npm test"
+                      tiendaverde-frontend-test
                 '''
             }
         }
@@ -80,7 +85,7 @@ pipeline {
         stage('5. Construir imagen Backend') {
             steps {
                 sh '''
-                    echo "Construyendo imagen Docker del backend..."
+                    echo "Construyendo imagen final del backend..."
 
                     docker build \
                       -t ${BACKEND_IMAGE}:latest \
@@ -92,7 +97,7 @@ pipeline {
         stage('6. Construir imagen Frontend') {
             steps {
                 sh '''
-                    echo "Construyendo imagen Docker del frontend..."
+                    echo "Construyendo imagen final del frontend..."
 
                     docker build \
                       -t ${FRONTEND_IMAGE}:latest \
@@ -117,10 +122,10 @@ pipeline {
                           -u "$DOCKER_USER" \
                           --password-stdin
 
-                        echo "Publicando imagen del backend..."
+                        echo "Publicando backend..."
                         docker push ${BACKEND_IMAGE}:latest
 
-                        echo "Publicando imagen del frontend..."
+                        echo "Publicando frontend..."
                         docker push ${FRONTEND_IMAGE}:latest
 
                         docker logout

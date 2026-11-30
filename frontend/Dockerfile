@@ -1,19 +1,29 @@
-FROM node:20-alpine AS build
+FROM node:20-alpine AS test
 
 WORKDIR /app
 
 COPY package*.json ./
 
-RUN npm install
+RUN npm ci
 
 COPY . .
 
-RUN npm run build
+CMD ["npm", "test"]
 
-FROM nginx:alpine
 
-COPY --from=build /app/dist /usr/share/nginx/html
+FROM node:20-alpine AS production
 
-EXPOSE 80
+WORKDIR /app
 
-CMD ["nginx", "-g", "daemon off;"]
+COPY package*.json ./
+
+RUN npm ci --omit=dev
+
+COPY src ./src
+
+ENV NODE_ENV=production
+ENV PORT=3000
+
+EXPOSE 3000
+
+CMD ["npm", "start"]
