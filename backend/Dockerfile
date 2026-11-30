@@ -1,4 +1,17 @@
-FROM node:20-alpine
+FROM node:20-alpine AS test
+
+WORKDIR /app
+
+COPY package*.json ./
+
+RUN npm ci
+
+COPY . .
+
+CMD ["npm", "test"]
+
+
+FROM node:20-alpine AS production
 
 WORKDIR /app
 
