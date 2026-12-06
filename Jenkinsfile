@@ -98,7 +98,44 @@ pipeline {
             }
         }
 
-        stage('5. Construir imagenes Docker') {
+        stage('5. Analisis estatico SonarQube') {
+            steps {
+                script {
+                    def scannerHome = tool 'SonarScanner'
+
+                    withSonarQubeEnv(
+                        installationName: 'SonarQube-TiendaVerde',
+                        credentialsId: 'sonarqube-token'
+                    ) {
+                        sh """
+                            set -eu
+
+                            echo "=== ANALISIS ESTATICO SONARQUBE ==="
+
+                            "${scannerHome}/bin/sonar-scanner" \
+                              -Dsonar.projectKey=TiendaVerde \
+                              -Dsonar.projectName=TiendaVerde \
+                              -Dsonar.projectVersion=${env.IMAGE_TAG} \
+                              -Dsonar.sources=backend/src,frontend/src \
+                              -Dsonar.exclusions='**/node_modules/**,**/dist/**,**/coverage/**' \
+                              -Dsonar.sourceEncoding=UTF-8
+
+                            echo "Analisis SonarQube enviado correctamente"
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('6. Quality Gate') {
+            steps {
+                timeout(time: 10, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
+
+        stage('7. Construir imagenes Docker') {
             steps {
                 sh '''
                     set -eu
@@ -120,7 +157,7 @@ pipeline {
             }
         }
 
-        stage('6. Publicar en Artifact Registry') {
+        stage('8. Publicar en Artifact Registry') {
             steps {
                 withCredentials([
                     file(
@@ -172,7 +209,7 @@ pipeline {
             }
         }
 
-        stage('7. Desplegar en GKE') {
+        stage('9. Desplegar en GKE') {
             steps {
                 withCredentials([
                     file(

@@ -1,0 +1,63 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: datasource-syncer-init
+  namespace: monitoring
+spec:
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        app: datasource-syncer-init
+    spec:
+      serviceAccountName: grafana-gmp-syncer
+      restartPolicy: Never
+      containers:
+        - name: datasource-syncer-init
+          image: gke.gcr.io/prometheus-engine/datasource-syncer:v0.19.4-gke.0
+          args:
+            - "--datasource-uids=bg6h09cqvxreob"
+            - "--grafana-api-endpoint=http://grafana.monitoring.svc"
+            - "--grafana-api-token=$(GRAFANA_API_TOKEN)"
+            - "--project-id=norse-wavelet-514500-i1"
+          env:
+            - name: GRAFANA_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: datasource-syncer
+                  key: GRAFANA_API_TOKEN
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: datasource-syncer
+  namespace: monitoring
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: datasource-syncer
+        spec:
+          serviceAccountName: grafana-gmp-syncer
+          restartPolicy: Never
+          containers:
+            - name: datasource-syncer
+              image: gke.gcr.io/prometheus-engine/datasource-syncer:v0.19.4-gke.0
+              args:
+                - "--datasource-uids=bg6h09cqvxreob"
+                - "--grafana-api-endpoint=http://grafana.monitoring.svc"
+                - "--grafana-api-token=$(GRAFANA_API_TOKEN)"
+                - "--project-id=norse-wavelet-514500-i1"
+              env:
+                - name: GRAFANA_API_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: datasource-syncer
+                      key: GRAFANA_API_TOKEN
