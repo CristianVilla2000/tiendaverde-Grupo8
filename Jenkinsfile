@@ -1,10 +1,27 @@
+
 pipeline {
-    agent any
+    agent {
+        label 'tiendaverde-gke'
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '15'))
+    }
 
     environment {
-        DOCKERHUB_USER = 'tiendaubosque'
-        BACKEND_IMAGE = "${DOCKERHUB_USER}/tiendaverde-backend"
-        FRONTEND_IMAGE = "${DOCKERHUB_USER}/tiendaverde-frontend"
+        PROJECT_ID = 'norse-wavelet-514500-i1'
+        GKE_REGION = 'us-central1'
+        CLUSTER_NAME = 'tiendaverde-gke'
+
+        REGISTRY_HOST = 'us-central1-docker.pkg.dev'
+        REPOSITORY = 'tiendaverde'
+
+        GCP_SERVICE_ACCOUNT = 'jenkins-gke-deployer@norse-wavelet-514500-i1.iam.gserviceaccount.com'
+
+        BACKEND_IMAGE = 'us-central1-docker.pkg.dev/norse-wavelet-514500-i1/tiendaverde/tiendaverde-backend'
+        FRONTEND_IMAGE = 'us-central1-docker.pkg.dev/norse-wavelet-514500-i1/tiendaverde/tiendaverde-frontend'
     }
 
     stages {
@@ -12,36 +29,41 @@ pipeline {
         stage('1. Verificar archivos') {
             steps {
                 sh '''
-                    echo "========================================"
-                    echo "VERSION DEL CODIGO"
-                    echo "========================================"
+                    set -eu
+
+                    echo "=== VERSION DEL CODIGO ==="
                     git log -1 --oneline
 
-                    echo ""
-                    echo "========================================"
-                    echo "VERIFICAR PACKAGE-LOCK"
-                    echo "========================================"
-
+                    echo "=== VERIFICAR DEPENDENCIAS ==="
                     test -f backend/package-lock.json
                     test -f frontend/package-lock.json
 
-                    echo "Backend package-lock.json encontrado"
-                    echo "Frontend package-lock.json encontrado"
+                    echo "=== VERIFICAR MANIFIESTOS ==="
+                    test -f k8s/00-namespace.yaml
+                    test -f k8s/10-backend.yaml
+                    test -f k8s/20-frontend.yaml
 
-                    echo ""
-                    echo "Archivos principales:"
-                    ls -la backend
-                    ls -la frontend
+                    echo "Archivos verificados correctamente"
                 '''
+
+                script {
+                    env.IMAGE_TAG = sh(
+                        script: 'git rev-parse --short=12 HEAD',
+                        returnStdout: true
+                    ).trim()
+
+                    echo "Version de imagen: ${env.IMAGE_TAG}"
+                }
             }
         }
 
         stage('2. Verificar Docker') {
             steps {
                 sh '''
-                    echo "Verificando Docker..."
+                    set -eu
+
                     docker --version
-                    docker ps
+                    docker info --format "Docker Engine: {{.ServerVersion}}"
                 '''
             }
         }
@@ -49,17 +71,14 @@ pipeline {
         stage('3. Probar Backend') {
             steps {
                 sh '''
-                    echo "Construyendo entorno temporal para pruebas del backend..."
+                    set -eu
 
                     docker build \
                       --target test \
                       -t tiendaverde-backend-test \
                       ./backend
 
-                    echo "Ejecutando pruebas del backend..."
-
-                    docker run --rm \
-                      tiendaverde-backend-test
+                    docker run --rm tiendaverde-backend-test
                 '''
             }
         }
@@ -67,68 +86,199 @@ pipeline {
         stage('4. Probar Frontend') {
             steps {
                 sh '''
-                    echo "Construyendo entorno temporal para pruebas del frontend..."
+                    set -eu
 
                     docker build \
                       --target test \
                       -t tiendaverde-frontend-test \
                       ./frontend
 
-                    echo "Ejecutando pruebas del frontend..."
-
-                    docker run --rm \
-                      tiendaverde-frontend-test
+                    docker run --rm tiendaverde-frontend-test
                 '''
             }
         }
 
-        stage('5. Construir imagen Backend') {
+        stage('5. Construir imagenes Docker') {
             steps {
                 sh '''
-                    echo "Construyendo imagen final del backend..."
+                    set -eu
+
+                    echo "Construyendo Backend..."
 
                     docker build \
-                      -t ${BACKEND_IMAGE}:latest \
+                      -t "$BACKEND_IMAGE:$IMAGE_TAG" \
                       ./backend
-                '''
-            }
-        }
 
-        stage('6. Construir imagen Frontend') {
-            steps {
-                sh '''
-                    echo "Construyendo imagen final del frontend..."
+                    echo "Construyendo Frontend..."
 
                     docker build \
-                      -t ${FRONTEND_IMAGE}:latest \
+                      -t "$FRONTEND_IMAGE:$IMAGE_TAG" \
                       ./frontend
+
+                    echo "Imagenes construidas correctamente"
                 '''
             }
         }
 
-        stage('7. Publicar en DockerHub') {
+        stage('6. Publicar en Artifact Registry') {
             steps {
                 withCredentials([
-                    usernamePassword(
-                        credentialsId: 'dockerhub-credentials',
-                        usernameVariable: 'DOCKER_USER',
-                        passwordVariable: 'DOCKER_TOKEN'
+                    file(
+                        credentialsId: 'gcp-jenkins-key',
+                        variable: 'GCP_KEY_FILE'
                     )
                 ]) {
                     sh '''
-                        echo "Iniciando sesión en DockerHub..."
+                        set -eu
+                        set +x
 
-                        echo "$DOCKER_TOKEN" | docker login \
-                          -u "$DOCKER_USER" \
-                          --password-stdin
+                        export CLOUDSDK_CONFIG="$(mktemp -d)"
+                        export DOCKER_CONFIG="$(mktemp -d)"
 
-                        echo "Publicando backend..."
-                        docker push ${BACKEND_IMAGE}:latest
+                        cleanup() {
+                            docker logout "$REGISTRY_HOST" >/dev/null 2>&1 || true
+                            rm -rf "$CLOUDSDK_CONFIG" "$DOCKER_CONFIG"
+                        }
 
-                        echo "Publicando frontend..."
-                        docker push ${FRONTEND_IMAGE}:latest
+                        trap cleanup EXIT
 
-                        docker logout
+                        echo "Autenticando en Google Cloud..."
+
+                        gcloud auth activate-service-account \
+                          "$GCP_SERVICE_ACCOUNT" \
+                          --key-file="$GCP_KEY_FILE" \
+                          --project="$PROJECT_ID" \
+                          --quiet
+
+                        echo "Autenticando Docker en Artifact Registry..."
+
+                        gcloud auth print-access-token | \
+                          docker login \
+                            --username oauth2accesstoken \
+                            --password-stdin \
+                            "https://$REGISTRY_HOST"
+
+                        echo "Publicando Backend..."
+
+                        docker push "$BACKEND_IMAGE:$IMAGE_TAG"
+
+                        echo "Publicando Frontend..."
+
+                        docker push "$FRONTEND_IMAGE:$IMAGE_TAG"
+
+                        echo "Publicacion completada"
+                    '''
+                }
+            }
+        }
+
+        stage('7. Desplegar en GKE') {
+            steps {
+                withCredentials([
+                    file(
+                        credentialsId: 'gcp-jenkins-key',
+                        variable: 'GCP_KEY_FILE'
+                    )
+                ]) {
+                    sh '''
+                        set -eu
+                        set +x
+
+                        export CLOUDSDK_CONFIG="$(mktemp -d)"
+                        export KUBECONFIG="$CLOUDSDK_CONFIG/kubeconfig"
+
+                        TMP_MANIFESTS="$(mktemp -d)"
+
+                        cleanup() {
+                            rm -rf "$CLOUDSDK_CONFIG" "$TMP_MANIFESTS"
+                        }
+
+                        trap cleanup EXIT
+
+                        echo "Autenticando cuenta de servicio..."
+
+                        gcloud auth activate-service-account \
+                          "$GCP_SERVICE_ACCOUNT" \
+                          --key-file="$GCP_KEY_FILE" \
+                          --project="$PROJECT_ID" \
+                          --quiet
+
+                        echo "Obteniendo credenciales de GKE..."
+
+                        gcloud container clusters get-credentials \
+                          "$CLUSTER_NAME" \
+                          --region="$GKE_REGION" \
+                          --project="$PROJECT_ID" \
+                          --quiet
+
+                        echo "Creando Namespace..."
+
+                        kubectl apply \
+                          -f "$WORKSPACE/k8s/00-namespace.yaml"
+
+                        echo "Verificando permisos Kubernetes..."
+
+                        kubectl auth can-i create deployments \
+                          --namespace=tiendaverde
+
+                        kubectl auth can-i create services \
+                          --namespace=tiendaverde
+
+                        echo "Preparando manifiestos con version Git..."
+
+                        cp "$WORKSPACE/k8s/10-backend.yaml" \
+                           "$TMP_MANIFESTS/10-backend.yaml"
+
+                        cp "$WORKSPACE/k8s/20-frontend.yaml" \
+                           "$TMP_MANIFESTS/20-frontend.yaml"
+
+                        sed -i \
+                          "s|tiendaverde-backend:latest|tiendaverde-backend:$IMAGE_TAG|g" \
+                          "$TMP_MANIFESTS/10-backend.yaml"
+
+                        sed -i \
+                          "s|tiendaverde-frontend:latest|tiendaverde-frontend:$IMAGE_TAG|g" \
+                          "$TMP_MANIFESTS/20-frontend.yaml"
+
+                        echo "Aplicando recursos Kubernetes..."
+
+                        kubectl apply \
+                          -f "$TMP_MANIFESTS/10-backend.yaml"
+
+                        kubectl apply \
+                          -f "$TMP_MANIFESTS/20-frontend.yaml"
+
+                        echo "Esperando disponibilidad del Backend..."
+
+                        kubectl rollout status \
+                          deployment/tiendaverde-backend \
+                          --namespace=tiendaverde \
+                          --timeout=600s
+
+                        echo "Esperando disponibilidad del Frontend..."
+
+                        kubectl rollout status \
+                          deployment/tiendaverde-frontend \
+                          --namespace=tiendaverde \
+                          --timeout=600s
+
+                        echo "=== DEPLOYMENTS ==="
+
+                        kubectl get deployments \
+                          --namespace=tiendaverde
+
+                        echo "=== PODS ==="
+
+                        kubectl get pods \
+                          --namespace=tiendaverde \
+                          -o wide
+
+                        echo "=== SERVICES ==="
+
+                        kubectl get services \
+                          --namespace=tiendaverde
+
+                        echo "Despliegue completado correctamente"
                     '''
                 }
             }
@@ -137,15 +287,15 @@ pipeline {
 
     post {
         success {
-            echo 'Pipeline completado correctamente.'
+            echo 'TiendaVerde desplegada correctamente en GKE.'
         }
 
         failure {
-            echo 'El pipeline fallo. Revisar la etapa indicada en Jenkins.'
+            echo 'Pipeline fallido. Revisar la etapa correspondiente.'
         }
 
         always {
-            echo 'Proceso Jenkins finalizado.'
+            echo 'Proceso CI/CD finalizado.'
         }
     }
 }
