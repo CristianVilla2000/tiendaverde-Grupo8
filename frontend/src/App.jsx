@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react'
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000'
-
 function App() {
   const [products, setProducts] = useState([])
   const [cart, setCart] = useState([])
   const [apiStatus, setApiStatus] = useState('Sin comprobar')
 
   useEffect(() => {
-    fetch(`${API_URL}/api/products`)
+    fetch('/api/products')
       .then(response => {
         if (!response.ok) {
           throw new Error('No fue posible obtener los productos')
@@ -27,7 +25,7 @@ function App() {
   }
 
   const testApi = () => {
-    fetch(`${API_URL}/api/health`)
+    fetch('/api/health')
       .then(response => {
         if (!response.ok) {
           throw new Error('API no disponible')

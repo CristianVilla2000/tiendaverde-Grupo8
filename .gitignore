@@ -25,3 +25,5 @@ dist/
 .env
 jenkins-backup.tar
 jenkins-backup.tar.gz
+secret-file
+jenkins-secrets/
