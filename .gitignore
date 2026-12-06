@@ -27,3 +27,5 @@ jenkins-backup.tar
 jenkins-backup.tar.gz
 secret-file
 jenkins-secrets/
+devsecops/sonarqube/.env
+.scannerwork/
