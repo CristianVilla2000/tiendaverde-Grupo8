@@ -1,0 +1,40 @@
+replicaCount: 1
+
+image:
+  registry: us-central1-docker.pkg.dev/norse-wavelet-514500-i1/tiendaverde
+  backend:
+    repository: tiendaverde-backend
+    tag: 5545927f7671
+    pullPolicy: Always
+  frontend:
+    repository: tiendaverde-frontend
+    tag: 5545927f7671
+    pullPolicy: Always
+
+backend:
+  name: tiendaverde-backend
+  service:
+    type: ClusterIP
+    port: 3000
+    targetPort: 3000
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 250m
+      memory: 512Mi
+
+frontend:
+  name: tiendaverde-frontend
+  service:
+    type: LoadBalancer
+    port: 80
+    targetPort: 80
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 250m
+      memory: 512Mi

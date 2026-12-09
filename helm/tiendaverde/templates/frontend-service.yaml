@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: tiendaverde-frontend
+  labels:
+    app.kubernetes.io/name: tiendaverde-frontend
+    app.kubernetes.io/part-of: tiendaverde
+spec:
+  type: {{ .Values.frontend.service.type }}
+  selector:
+    app: tiendaverde-frontend
+  ports:
+    - name: http
+      port: {{ .Values.frontend.service.port }}
+      targetPort: {{ .Values.frontend.service.targetPort }}
