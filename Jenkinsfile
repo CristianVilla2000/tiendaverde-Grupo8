@@ -12,12 +12,7 @@ pipeline {
 
     environment {
         PROJECT_ID = 'norse-wavelet-514500-i1'
-        GKE_REGION = 'us-central1'
-        CLUSTER_NAME = 'tiendaverde-gke'
-
         REGISTRY_HOST = 'us-central1-docker.pkg.dev'
-        REPOSITORY = 'tiendaverde'
-
         GCP_SERVICE_ACCOUNT = 'jenkins-gke-deployer@norse-wavelet-514500-i1.iam.gserviceaccount.com'
 
         BACKEND_IMAGE = 'us-central1-docker.pkg.dev/norse-wavelet-514500-i1/tiendaverde/tiendaverde-backend'
@@ -38,19 +33,44 @@ pipeline {
                     test -f backend/package-lock.json
                     test -f frontend/package-lock.json
 
-                    echo "=== VERIFICAR MANIFIESTOS ==="
-                    test -f k8s/00-namespace.yaml
-                    test -f k8s/10-backend.yaml
-                    test -f k8s/20-frontend.yaml
+                    echo "=== VERIFICAR CHART HELM ==="
+                    test -f helm/tiendaverde/Chart.yaml
+                    test -f helm/tiendaverde/values.yaml
+                    test -f helm/tiendaverde/templates/backend-deployment.yaml
+                    test -f helm/tiendaverde/templates/backend-service.yaml
+                    test -f helm/tiendaverde/templates/frontend-deployment.yaml
+                    test -f helm/tiendaverde/templates/frontend-service.yaml
 
-                    echo "Archivos verificados correctamente"
+                    echo "Codigo, dependencias y chart Helm verificados correctamente"
                 '''
 
                 script {
                     env.IMAGE_TAG = sh(
-                        script: 'git rev-parse --short=12 HEAD',
+                        script: '''
+                            set -eu
+                            LAST_COMMIT_MESSAGE="$(git log -1 --pretty=%B)"
+
+                            if printf '%s' "$LAST_COMMIT_MESSAGE" | grep -Fq '[skip ci]'; then
+                                echo "Commit GitOps detectado; se reutilizan las etiquetas actuales de Helm." >&2
+                                BACKEND_TAG="$(sed -n '/^  backend:/,/^  frontend:/ s/^    tag:[[:space:]]*//p' helm/tiendaverde/values.yaml | head -n 1)"
+                                FRONTEND_TAG="$(sed -n '/^  frontend:/,$ s/^    tag:[[:space:]]*//p' helm/tiendaverde/values.yaml | head -n 1)"
+
+                                if [ -z "$BACKEND_TAG" ] || [ "$BACKEND_TAG" != "$FRONTEND_TAG" ]; then
+                                    echo "ERROR: las etiquetas de Backend y Frontend en Helm no coinciden." >&2
+                                    exit 1
+                                fi
+
+                                printf '%s\n' "$BACKEND_TAG"
+                            else
+                                git rev-parse --short=12 HEAD
+                            fi
+                        ''',
                         returnStdout: true
                     ).trim()
+
+                    if (!env.IMAGE_TAG) {
+                        error('No fue posible determinar IMAGE_TAG.')
+                    }
 
                     echo "Version de imagen: ${env.IMAGE_TAG}"
                 }
@@ -209,113 +229,78 @@ pipeline {
             }
         }
 
-        stage('9. Desplegar en GKE') {
+        stage('9. Actualizar Helm para Argo CD (GitOps)') {
             steps {
                 withCredentials([
-                    file(
-                        credentialsId: 'gcp-jenkins-key',
-                        variable: 'GCP_KEY_FILE'
+                    usernamePassword(
+                        credentialsId: 'github-https-token',
+                        usernameVariable: 'GH_USER',
+                        passwordVariable: 'GH_TOKEN'
                     )
                 ]) {
                     sh '''
                         set -eu
                         set +x
+                        umask 077
 
-                        export CLOUDSDK_CONFIG="$(mktemp -d)"
-                        export KUBECONFIG="$CLOUDSDK_CONFIG/kubeconfig"
+                        VALUES_FILE="helm/tiendaverde/values.yaml"
 
-                        TMP_MANIFESTS="$(mktemp -d)"
+                        echo "=== ACTUALIZANDO ETIQUETAS DE IMAGEN EN HELM ==="
+                        test -f "$VALUES_FILE"
 
-                        cleanup() {
-                            rm -rf "$CLOUDSDK_CONFIG" "$TMP_MANIFESTS"
-                        }
+                        # Actualiza solamente las etiquetas dentro de image.backend e image.frontend.
+                        sed -i -E "/^  backend:/,/^  frontend:/ s/^    tag:.*/    tag: ${IMAGE_TAG}/" "$VALUES_FILE"
+                        sed -i -E "/^  frontend:/,$ s/^    tag:.*/    tag: ${IMAGE_TAG}/" "$VALUES_FILE"
 
-                        trap cleanup EXIT
+                        TAG_COUNT="$(grep -c '^    tag:' "$VALUES_FILE" || true)"
+                        if [ "$TAG_COUNT" -ne 2 ]; then
+                            echo "ERROR: se esperaban exactamente dos etiquetas de imagen en values.yaml; encontradas: $TAG_COUNT"
+                            exit 1
+                        fi
 
-                        echo "Autenticando cuenta de servicio..."
+                        BACKEND_TAG="$(sed -n '/^  backend:/,/^  frontend:/ s/^    tag:[[:space:]]*//p' "$VALUES_FILE" | head -n 1)"
+                        FRONTEND_TAG="$(sed -n '/^  frontend:/,$ s/^    tag:[[:space:]]*//p' "$VALUES_FILE" | head -n 1)"
 
-                        gcloud auth activate-service-account \
-                          "$GCP_SERVICE_ACCOUNT" \
-                          --key-file="$GCP_KEY_FILE" \
-                          --project="$PROJECT_ID" \
-                          --quiet
+                        if [ "$BACKEND_TAG" != "$IMAGE_TAG" ] || [ "$FRONTEND_TAG" != "$IMAGE_TAG" ]; then
+                            echo "ERROR: las etiquetas de Backend y Frontend no quedaron actualizadas correctamente."
+                            exit 1
+                        fi
 
-                        echo "Obteniendo credenciales de GKE..."
+                        echo "Backend image tag: $BACKEND_TAG"
+                        echo "Frontend image tag: $FRONTEND_TAG"
 
-                        gcloud container clusters get-credentials \
-                          "$CLUSTER_NAME" \
-                          --region="$GKE_REGION" \
-                          --project="$PROJECT_ID" \
-                          --quiet
+                        git diff --check
+                        git config user.name "Jenkins TiendaVerde"
+                        git config user.email "jenkins@users.noreply.github.com"
+                        git add "$VALUES_FILE"
 
-                        echo "Creando Namespace..."
+                        if git diff --cached --quiet; then
+                            echo "No hay cambios en Helm. No se necesita crear otro commit GitOps."
+                            exit 0
+                        fi
 
-                        kubectl apply \
-                          -f "$WORKSPACE/k8s/00-namespace.yaml"
+                        git commit -m "chore(gitops): update TiendaVerde images ${IMAGE_TAG} [skip ci]"
 
-                        echo "Verificando permisos Kubernetes..."
+                        ASKPASS_FILE="$(mktemp)"
+                        trap 'rm -f "$ASKPASS_FILE"' EXIT
 
-                        kubectl auth can-i create deployments \
-                          --namespace=tiendaverde
+                        cat > "$ASKPASS_FILE" <<'ASKPASS_EOF'
+#!/bin/sh
+case "$1" in
+    *sername*) printf '%s\n' "$GH_USER" ;;
+    *assword*) printf '%s\n' "$GH_TOKEN" ;;
+    *) exit 1 ;;
+esac
+ASKPASS_EOF
+                        chmod 700 "$ASKPASS_FILE"
 
-                        kubectl auth can-i create services \
-                          --namespace=tiendaverde
+                        echo "=== PUBLICANDO CAMBIO GITOPS EN GITHUB ==="
+                        GIT_ASKPASS="$ASKPASS_FILE" \
+                        GIT_TERMINAL_PROMPT=0 \
+                        git push https://github.com/CristianVilla2000/tiendaverde-Grupo8.git HEAD:refs/heads/main
 
-                        echo "Preparando manifiestos con version Git..."
-
-                        cp "$WORKSPACE/k8s/10-backend.yaml" \
-                           "$TMP_MANIFESTS/10-backend.yaml"
-
-                        cp "$WORKSPACE/k8s/20-frontend.yaml" \
-                           "$TMP_MANIFESTS/20-frontend.yaml"
-
-                        sed -i \
-                          "s|tiendaverde-backend:latest|tiendaverde-backend:$IMAGE_TAG|g" \
-                          "$TMP_MANIFESTS/10-backend.yaml"
-
-                        sed -i \
-                          "s|tiendaverde-frontend:latest|tiendaverde-frontend:$IMAGE_TAG|g" \
-                          "$TMP_MANIFESTS/20-frontend.yaml"
-
-                        echo "Aplicando recursos Kubernetes..."
-
-                        kubectl apply \
-                          -f "$TMP_MANIFESTS/10-backend.yaml"
-
-                        kubectl apply \
-                          -f "$TMP_MANIFESTS/20-frontend.yaml"
-
-                        echo "Esperando disponibilidad del Backend..."
-
-                        kubectl rollout status \
-                          deployment/tiendaverde-backend \
-                          --namespace=tiendaverde \
-                          --timeout=600s
-
-                        echo "Esperando disponibilidad del Frontend..."
-
-                        kubectl rollout status \
-                          deployment/tiendaverde-frontend \
-                          --namespace=tiendaverde \
-                          --timeout=600s
-
-                        echo "=== DEPLOYMENTS ==="
-
-                        kubectl get deployments \
-                          --namespace=tiendaverde
-
-                        echo "=== PODS ==="
-
-                        kubectl get pods \
-                          --namespace=tiendaverde \
-                          -o wide
-
-                        echo "=== SERVICES ==="
-
-                        kubectl get services \
-                          --namespace=tiendaverde
-
-                        echo "Despliegue completado correctamente"
+                        echo "Cambio GitOps publicado correctamente."
+                        echo "Argo CD debe sincronizar helm/tiendaverde desde main."
                     '''
                 }
             }
@@ -324,7 +309,7 @@ pipeline {
 
     post {
         success {
-            echo 'TiendaVerde desplegada correctamente en GKE.'
+            echo 'Imagenes publicadas y etiquetas Helm actualizadas en GitHub. Verificar sincronizacion de Argo CD.'
         }
 
         failure {
