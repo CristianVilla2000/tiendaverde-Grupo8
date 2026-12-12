@@ -77,3 +77,5 @@ Reinicios de contenedores.
 ## Jenkins
 
 El pipeline está definido en el archivo Jenkinsfile.
+## Validacion CI/CD
+Prueba de ejecucion completa del pipeline y despliegue automatico.
