@@ -4,11 +4,11 @@ image:
   registry: us-central1-docker.pkg.dev/norse-wavelet-514500-i1/tiendaverde
   backend:
     repository: tiendaverde-backend
-    tag: e95ce324f56e
+    tag: 13c9eb2cdb7c
     pullPolicy: Always
   frontend:
     repository: tiendaverde-frontend
-    tag: e95ce324f56e
+    tag: 13c9eb2cdb7c
     pullPolicy: Always
 
 backend:
