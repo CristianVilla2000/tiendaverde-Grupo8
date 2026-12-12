@@ -45,7 +45,7 @@ function App() {
     <div className="app">
       <header>
         <h1>🌱 TiendaVerde</h1>
-        <p>Productos para un consumo más sostenibles</p>
+        <p>Productos para un consumo más sostenibles ...</p>
       </header>
 
       <main>
